@@ -4,7 +4,7 @@ echo   YouTube Channel Scraper - Automated Launcher
 echo ===================================================
 
 REM Check Python installation
-python --version >nul 2>&1
+call python --version >nul 2>&1
 if errorlevel 1 (
     echo [ERROR] Python is not installed or not added to PATH.
     echo Please install Python 3.x and check the "Add Python to PATH" option.

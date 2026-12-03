@@ -588,6 +588,30 @@
             color: var(--accent-purple);
         }
 
+        /* Transcript Panel */
+        .transcript-panel { display: none; margin-bottom: 20px; padding: 20px; }
+        .transcript-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+        .transcript-controls label { color: var(--text-secondary); font-size: 0.9rem; }
+        .count-input { width: 90px; background: var(--bg-secondary); border: 1px solid var(--glass-border); border-radius: 8px; padding: 10px; color: var(--text-primary); outline: none; font-size: 0.9rem; }
+        .count-input:focus { border-color: var(--accent-purple); }
+        .transcript-hint { color: var(--text-muted); font-size: 0.85rem; }
+        .export-btn:disabled { opacity: 0.5; cursor: not-allowed; }
+        .export-btn.primary { background: linear-gradient(135deg, var(--accent-red), var(--accent-purple)); border-color: transparent; }
+        .transcript-progress { display: none; margin-top: 14px; }
+        .transcript-progress-track { width: 100%; height: 6px; background: rgba(255,255,255,0.06); border-radius: 3px; overflow: hidden; }
+        .transcript-progress-fill { height: 100%; width: 0%; background: linear-gradient(90deg, var(--accent-red), var(--accent-purple)); transition: width 0.25s ease; }
+        .transcript-progress-text { margin-top: 6px; font-size: 0.85rem; color: var(--text-secondary); }
+        .transcript-summary { margin-top: 14px; font-size: 0.9rem; color: var(--text-secondary); display: none; }
+        .transcript-error-msg { margin-top: 14px; }
+        .transcript-results { margin-top: 14px; display: none; }
+        .transcript-actions { display: flex; gap: 10px; flex-wrap: wrap; margin-bottom: 12px; }
+        .transcript-item { border: 1px solid var(--glass-border); border-radius: 10px; margin-bottom: 8px; background: rgba(11,15,25,0.4); }
+        .transcript-item summary { cursor: pointer; padding: 12px 14px; font-weight: 500; display: flex; gap: 10px; align-items: center; }
+        .transcript-item .t-title { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .transcript-item .t-meta { font-size: 0.78rem; color: var(--text-muted); white-space: nowrap; }
+        .transcript-item .t-meta.err { color: #fca5a5; }
+        .transcript-item pre { white-space: pre-wrap; word-break: break-word; font-family: var(--font-inter); font-size: 0.88rem; line-height: 1.6; color: var(--text-primary); padding: 0 14px 14px; max-height: 320px; overflow-y: auto; }
+
         /* Media Queries */
         @media (max-width: 768px) {
             header h1 {
@@ -717,6 +741,33 @@
             </div>
         </div>
 
+        <!-- Transcript Panel -->
+        <div id="transcript-panel" class="glass-panel transcript-panel">
+            <div class="transcript-controls">
+                <i data-lucide="captions" style="width: 20px; height: 20px; color: var(--accent-purple);"></i>
+                <label for="transcript-count">자막 추출 (현재 표시된 목록 앞에서부터)</label>
+                <input type="number" id="transcript-count" class="count-input" min="1" step="1" value="5">
+                <span class="transcript-hint" id="transcript-hint"></span>
+                <button type="button" id="transcript-btn" class="export-btn primary" onclick="extractTranscripts()">
+                    <i data-lucide="file-text"></i>
+                    <span>자막 추출하기</span>
+                </button>
+            </div>
+            <div id="transcript-progress" class="transcript-progress">
+                <div class="transcript-progress-track"><div id="transcript-progress-fill" class="transcript-progress-fill"></div></div>
+                <div id="transcript-progress-text" class="transcript-progress-text"></div>
+            </div>
+            <div id="transcript-error" class="status-container status-error transcript-error-msg"></div>
+            <div id="transcript-summary" class="transcript-summary"></div>
+            <div id="transcript-results" class="transcript-results">
+                <div class="transcript-actions">
+                    <button type="button" class="export-btn" onclick="copyTranscripts(this)"><i data-lucide="copy"></i><span>전체 복사</span></button>
+                    <button type="button" class="export-btn" onclick="downloadTranscripts()"><i data-lucide="download"></i><span>TXT 다운로드</span></button>
+                </div>
+                <div id="transcript-list"></div>
+            </div>
+        </div>
+
         <!-- Table -->
         <div id="table-container" class="table-container">
             <table class="videos-table">
@@ -780,6 +831,8 @@
             // Hide previous results
             document.getElementById('stats-grid').style.display = 'none';
             document.getElementById('results-header').style.display = 'none';
+            document.getElementById('transcript-panel').style.display = 'none';
+            resetTranscripts();
             document.getElementById('table-container').style.display = 'none';
             document.getElementById('empty-state').style.display = 'none';
 
@@ -811,6 +864,7 @@
                 statusDiv.style.display = 'none';
                 document.getElementById('stats-grid').style.display = 'grid';
                 document.getElementById('results-header').style.display = 'flex';
+                document.getElementById('transcript-panel').style.display = 'block';
                 document.getElementById('table-container').style.display = 'block';
 
             } catch (error) {
@@ -886,6 +940,7 @@
             }
 
             renderTable();
+            updateTranscriptHint();
         }
 
         function renderTable() {
@@ -954,6 +1009,185 @@
             }).catch(err => {
                 console.error('클립보드 복사 실패: ', err);
             });
+        }
+
+        // ===== Transcripts =====
+        let transcriptResults = [];
+        let transcriptRunning = false;
+        let transcriptRunId = 0;
+        const TRANSCRIPT_BATCH = 1; // videos per request (gives per-video progress)
+
+        function updateTranscriptHint() {
+            const hint = document.getElementById('transcript-hint');
+            const input = document.getElementById('transcript-count');
+            if (!hint) return;
+            const n = filteredVideos.length;
+            hint.textContent = '/ 표시 중 ' + n + '개';
+            input.max = n || 1;
+            if (n > 0 && parseInt(input.value, 10) > n) input.value = n;
+        }
+
+        function resetTranscripts() {
+            transcriptRunId++; // invalidate any in-flight run
+            transcriptRunning = false;
+            transcriptResults = [];
+            const b = document.getElementById('transcript-btn');
+            if (b) b.disabled = false;
+            ['transcript-progress', 'transcript-error', 'transcript-summary', 'transcript-results'].forEach(id => {
+                document.getElementById(id).style.display = 'none';
+            });
+            document.getElementById('transcript-list').innerHTML = '';
+        }
+
+        function showTranscriptError(msg) {
+            const el = document.getElementById('transcript-error');
+            el.textContent = '오류 발생: ' + msg;
+            el.style.display = 'flex';
+        }
+
+        async function extractTranscripts() {
+            if (transcriptRunning) return;
+            const errEl = document.getElementById('transcript-error');
+            errEl.style.display = 'none';
+
+            if (filteredVideos.length === 0) {
+                showTranscriptError('표시된 동영상이 없습니다.');
+                return;
+            }
+            let n = parseInt(document.getElementById('transcript-count').value, 10);
+            if (!Number.isFinite(n) || n < 1) {
+                showTranscriptError('1 이상의 숫자를 입력하세요.');
+                return;
+            }
+            n = Math.min(n, filteredVideos.length);
+            document.getElementById('transcript-count').value = n;
+
+            const targets = filteredVideos.slice(0, n).map(v => ({ id: v.id, title: v.title, url: v.url }));
+            const runId = ++transcriptRunId;
+            transcriptRunning = true;
+            transcriptResults = [];
+            const btn = document.getElementById('transcript-btn');
+            const prog = document.getElementById('transcript-progress');
+            const fill = document.getElementById('transcript-progress-fill');
+            const ptext = document.getElementById('transcript-progress-text');
+            btn.disabled = true;
+            prog.style.display = 'block';
+            fill.style.width = '0%';
+            document.getElementById('transcript-summary').style.display = 'none';
+            document.getElementById('transcript-results').style.display = 'none';
+            document.getElementById('transcript-list').innerHTML = '';
+
+            let done = 0;
+            for (let i = 0; i < targets.length; i += TRANSCRIPT_BATCH) {
+                const batch = targets.slice(i, i + TRANSCRIPT_BATCH);
+                ptext.textContent = '자막 추출 중... (' + done + '/' + targets.length + ') ' + batch[0].title;
+                let results;
+                try {
+                    const response = await fetch('/api/transcripts', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ videos: batch.map(v => v.id) })
+                    });
+                    let data = null;
+                    try { data = await response.json(); } catch (e) { /* non-JSON body */ }
+                    if (!response.ok) {
+                        let detail = data && data.detail;
+                        if (detail && typeof detail !== 'string') detail = JSON.stringify(detail);
+                        throw new Error(detail || ('서버 오류 (' + response.status + ')'));
+                    }
+                    results = (data && Array.isArray(data.results)) ? data.results : null;
+                    if (!results) throw new Error('서버 응답 형식이 올바르지 않습니다.');
+                } catch (e) {
+                    if (runId !== transcriptRunId) return; // superseded by a new scrape
+                    results = batch.map(v => ({ id: v.id, title: v.title, text: '', language: '', error: e.message || '요청 실패' }));
+                }
+                if (runId !== transcriptRunId) return;
+                // map by id so each requested video gets exactly one entry
+                batch.forEach((v, k) => {
+                    const r = results.find(x => x && x.id === v.id) || results[k] || {};
+                    transcriptResults.push({
+                        id: v.id,
+                        title: r.title || v.title,
+                        url: v.url,
+                        text: r.text || '',
+                        language: r.language || '',
+                        error: r.error || (r.text ? '' : '자막을 찾을 수 없습니다.')
+                    });
+                });
+                done += batch.length;
+                fill.style.width = Math.round(done / targets.length * 100) + '%';
+                renderTranscriptResults();
+            }
+
+            ptext.textContent = '완료 (' + done + '/' + targets.length + ')';
+            transcriptRunning = false;
+            btn.disabled = false;
+        }
+
+        function renderTranscriptResults() {
+            const list = document.getElementById('transcript-list');
+            list.innerHTML = '';
+            let ok = 0;
+            transcriptResults.forEach((r, i) => {
+                const hasText = !!r.text && !r.error;
+                if (hasText) ok++;
+                const d = document.createElement('details');
+                d.className = 'transcript-item';
+                const s = document.createElement('summary');
+                const t = document.createElement('span');
+                t.className = 't-title';
+                t.textContent = (i + 1) + '. ' + r.title;
+                const m = document.createElement('span');
+                m.className = 't-meta' + (hasText ? '' : ' err');
+                m.textContent = hasText ? ('언어: ' + (r.language || '알 수 없음')) : ('실패: ' + r.error);
+                s.appendChild(t); s.appendChild(m); d.appendChild(s);
+                if (hasText) {
+                    const pre = document.createElement('pre');
+                    pre.textContent = r.text;
+                    d.appendChild(pre);
+                }
+                list.appendChild(d);
+            });
+            const sum = document.getElementById('transcript-summary');
+            sum.textContent = '성공 ' + ok + '개 / 실패 ' + (transcriptResults.length - ok) + '개';
+            sum.style.display = 'block';
+            document.getElementById('transcript-results').style.display = ok > 0 || transcriptResults.length ? 'block' : 'none';
+            lucide.createIcons();
+        }
+
+        function buildTranscriptText() {
+            const parts = [];
+            transcriptResults.forEach((r, i) => {
+                const header = '[' + (i + 1) + '] ' + r.title + '\n' + r.url + (r.language ? '\n언어: ' + r.language : '');
+                const body = (r.text && !r.error) ? r.text : ('(자막 추출 실패: ' + r.error + ')');
+                parts.push(header + '\n\n' + body);
+            });
+            return parts.join('\n\n' + '='.repeat(40) + '\n\n') + '\n';
+        }
+
+        async function copyTranscripts(btn) {
+            if (!transcriptResults.length) return;
+            const label = btn.querySelector('span');
+            try {
+                await navigator.clipboard.writeText(buildTranscriptText());
+                label.textContent = '복사됨!';
+            } catch (e) {
+                label.textContent = '복사 실패';
+            }
+            setTimeout(() => { label.textContent = '전체 복사'; }, 2000);
+        }
+
+        function downloadTranscripts() {
+            if (!transcriptResults.length) return;
+            const blob = new Blob(['\uFEFF' + buildTranscriptText()], { type: 'text/plain;charset=utf-8' });
+            const a = document.createElement('a');
+            const safe = (currentChannelName || 'channel').replace(/[\\/:*?"<>|]+/g, '_');
+            a.href = URL.createObjectURL(blob);
+            a.download = safe + '_transcripts.txt';
+            document.body.appendChild(a);
+            a.click();
+            document.body.removeChild(a);
+            setTimeout(() => URL.revokeObjectURL(a.href), 1000);
         }
 
         function exportCSV() {
